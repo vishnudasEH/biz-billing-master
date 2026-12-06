@@ -2,7 +2,6 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { EMPTY_PROFILE } from "./db";
 import { formatDate, formatINR, getMonthDateBounds } from "./invoice-calc";
-import { renderInvoiceToPdf } from "./invoice-pdf";
 import { LOGO_PNG_BASE64 } from "./logo-data";
 import type { SalesBookSnapshot } from "./sales-book";
 import type { ShopProfile } from "./types";
@@ -65,13 +64,11 @@ function drawEmptyNotice(pdf: jsPDF, y: number, message: string): number {
 }
 
 /**
- * Builds the consolidated Monthly Sales Book PDF containing:
+ * Builds the consolidated Monthly Sales Book PDF containing strictly:
  *  Section 1 - Monthly Sales Book Cover
  *  Section 2 - Monthly Financial Summary
- *  Section 3 - Complete Job Register (created in month)
- *  Section 4 - Completed Orders Register (completed in month)
- *  Section 5 - Invoice Register
- *  Section 6 - Individual Customer Invoices (exact app Tax Invoice layout)
+ *  Section 3 - Complete Job Register (created in selected month)
+ *  Section 4 - Completed Orders Register (completed in selected month)
  */
 export function buildSalesBookPdf(
   snapshot: SalesBookSnapshot,
@@ -87,13 +84,11 @@ export function buildSalesBookPdf(
   // =========================================================================
   // SECTION 1: MONTHLY SALES BOOK COVER
   // =========================================================================
-  // Top accent header banner
   pdf.setFillColor(...STONE_DARK);
   pdf.rect(0, 0, W, 56, "F");
   pdf.setFillColor(...AMBER_DARK);
   pdf.rect(0, 56, W, 3, "F");
 
-  // Brand logo (safe fallback if image decoding unavailable)
   let textOffsetX = M;
   try {
     pdf.addImage(LOGO_PNG_BASE64, "PNG", M, 12, 30, 30);
@@ -114,7 +109,6 @@ export function buildSalesBookPdf(
   pdf.text(addrLines.slice(0, 2), textOffsetX, 28);
 
   const contactBits = [
-    shop.gstin ? `GSTIN: ${shop.gstin}` : "",
     shop.phone ? `Phone: ${shop.phone}` : "",
     shop.email ? `Email: ${shop.email}` : "",
   ].filter(Boolean);
@@ -127,7 +121,7 @@ export function buildSalesBookPdf(
   pdf.setTextColor(...AMBER_DARK);
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(10);
-  pdf.text("MONTHLY ACCOUNTING & BILLING REGISTER", M, y);
+  pdf.text("MONTHLY JOB & SALES SUMMARY REPORT", M, y);
 
   y += 11;
   pdf.setTextColor(...STONE_DARK);
@@ -156,7 +150,7 @@ export function buildSalesBookPdf(
   pdf.line(M, y, W - M, y);
   y += 10;
 
-  // Cover Executive KPI Grid (2 rows x 3 cards)
+  // Cover KPI Grid (2 rows x 3 cards)
   const coverKpis: { label: string; value: string; note: string }[] = [
     {
       label: "JOBS CREATED",
@@ -166,27 +160,27 @@ export function buildSalesBookPdf(
     {
       label: "ORDERS COMPLETED",
       value: String(snapshot.summary.totalOrdersCompleted),
-      note: `By completion date`,
+      note: "By actual completion date",
     },
     {
       label: "PENDING / IN PROGRESS",
       value: String(snapshot.summary.totalOrdersPending),
-      note: `From jobs created in month`,
+      note: "From jobs created in month",
     },
     {
       label: "COMPLETED SALES VALUE",
       value: `Rs. ${formatINR(snapshot.summary.totalCompletedSalesValue)}`,
-      note: `Completed orders subtotal`,
+      note: "Total value of completed orders",
     },
     {
-      label: "TOTAL INVOICED",
-      value: `Rs. ${formatINR(snapshot.summary.totalInvoicedAmount)}`,
-      note: `${snapshot.compiledInvoices.length} compiled GST invoice(s)`,
+      label: "TOTAL COLLECTED",
+      value: `Rs. ${formatINR(snapshot.summary.totalCollectedAmount)}`,
+      note: "Payments on completed orders",
     },
     {
       label: "OUTSTANDING BALANCE",
       value: `Rs. ${formatINR(snapshot.summary.totalOutstandingAmount)}`,
-      note: `Collected: Rs. ${formatINR(snapshot.summary.totalCollectedAmount)}`,
+      note: "Remaining balance receivable",
     },
   ];
 
@@ -223,10 +217,10 @@ export function buildSalesBookPdf(
 
   y += cardH * 2 + cardGap + 14;
 
-  // Document Contents Box
+  // Contents Box (strictly 4 sections)
   pdf.setFillColor(...TINT_ROW);
   pdf.setDrawColor(...BORDER_LIGHT);
-  pdf.roundedRect(M, y, CW, 56, 2, 2, "FD");
+  pdf.roundedRect(M, y, CW, 44, 2, 2, "FD");
 
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(9.5);
@@ -244,11 +238,6 @@ export function buildSalesBookPdf(
       "Section 4",
       `Completed Orders Register — Orders Completed in ${snapshot.monthLabel} (${snapshot.ordersCompleted.length})`,
     ],
-    ["Section 5", `Invoice Register — Compiled GST Invoices (${snapshot.compiledInvoices.length})`],
-    [
-      "Section 6",
-      `Individual Customer Tax Invoices (${snapshot.compiledInvoices.length} document${snapshot.compiledInvoices.length === 1 ? "" : "s"})`,
-    ],
   ];
 
   let tocY = y + 15.5;
@@ -260,7 +249,7 @@ export function buildSalesBookPdf(
     pdf.setFont("helvetica", "normal");
     pdf.setTextColor(...STONE_DARK);
     pdf.text(desc, M + 27, tocY);
-    tocY += 6.5;
+    tocY += 6.8;
   }
 
   // =========================================================================
@@ -291,7 +280,7 @@ export function buildSalesBookPdf(
       fontStyle: "bold",
     },
     columnStyles: {
-      0: { cellWidth: 72, fontStyle: "bold" },
+      0: { cellWidth: 70, fontStyle: "bold" },
       1: { cellWidth: 42, halign: "right", fontStyle: "bold" },
       2: { cellWidth: "auto", textColor: STONE_MUTED, fontSize: 8 },
     },
@@ -308,7 +297,7 @@ export function buildSalesBookPdf(
         "Combined order value of all jobs created in the selected month",
       ],
       [
-        "Total Completed Orders",
+        "Total Orders Completed",
         String(snapshot.summary.totalOrdersCompleted),
         "Orders with actual completion date in the selected month",
       ],
@@ -318,56 +307,24 @@ export function buildSalesBookPdf(
         "Jobs created in the selected month still Received or In Progress",
       ],
       [
-        "Total Completed Sales Value",
+        "Total Sales Value of Completed Orders",
         `Rs. ${formatINR(snapshot.summary.totalCompletedSalesValue)}`,
-        "Combined order value of orders completed in the selected month",
-      ],
-      [
-        "Total Invoiced Value (Incl. GST)",
-        `Rs. ${formatINR(snapshot.summary.totalInvoicedAmount)}`,
-        `${snapshot.compiledInvoices.length} active GST invoice(s) covering completed orders`,
+        "Combined final order value of orders completed in the selected month",
       ],
       [
         "Total Collected Amount",
         `Rs. ${formatINR(snapshot.summary.totalCollectedAmount)}`,
-        "Deduplicated payments recorded against completed orders & compiled invoices",
+        "Payments recorded against orders completed in the selected month",
       ],
       [
         "Total Outstanding Amount",
         `Rs. ${formatINR(snapshot.summary.totalOutstandingAmount)}`,
-        "Remaining receivable balance on compiled invoices & uninvoiced completed orders",
-      ],
-      [
-        "Payments Received During Month",
-        `Rs. ${formatINR(snapshot.summary.monthPaymentsCollected)}`,
-        `All payment entries dated within ${snapshot.monthLabel} (cashflow reference)`,
+        "Remaining unpaid balance on orders completed in the selected month",
       ],
     ],
   });
 
   y = (pdf as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
-
-  if (snapshot.ordersCompletedMissingInvoice.length > 0) {
-    pdf.setFillColor(254, 243, 199);
-    pdf.setDrawColor(217, 119, 6);
-    pdf.roundedRect(M, y, CW, 16, 2, 2, "FD");
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(8.5);
-    pdf.setTextColor(146, 64, 14);
-    pdf.text(
-      `Note: ${snapshot.ordersCompletedMissingInvoice.length} completed order(s) did not have a generated GST invoice at export time.`,
-      M + 4,
-      y + 6.5,
-    );
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(8);
-    pdf.text(
-      `Order Nos: ${snapshot.ordersCompletedMissingInvoice.map((r) => r.jobNo).join(", ")}`,
-      M + 4,
-      y + 12,
-    );
-    y += 21;
-  }
 
   if (snapshot.untrackedCompletedJobs.length > 0) {
     pdf.setFillColor(...TINT_ROW);
@@ -385,7 +342,7 @@ export function buildSalesBookPdf(
     pdf.setFontSize(7.8);
     pdf.setTextColor(...STONE_MUTED);
     pdf.text(
-      "To maintain audit accuracy, completion dates are never estimated. Edit those jobs to record their completion date if needed.",
+      "Completion dates are never estimated. Edit those jobs on the Jobs page to record their completion date if needed.",
       M + 4,
       y + 12,
     );
@@ -459,7 +416,7 @@ export function buildSalesBookPdf(
         ]),
         [
           {
-            content: `Total (${snapshot.jobsCreated.length} orders)`,
+            content: `Total (${snapshot.jobsCreated.length} order${snapshot.jobsCreated.length === 1 ? "" : "s"})`,
             colSpan: 4,
             styles: { fontStyle: "bold", halign: "right", fillColor: TINT_AMBER },
           },
@@ -496,8 +453,8 @@ export function buildSalesBookPdf(
       margin: { left: M, right: M, bottom: 20 },
       theme: "grid",
       styles: {
-        fontSize: 7.3,
-        cellPadding: 1.5,
+        fontSize: 7.6,
+        cellPadding: 1.8,
         lineColor: BORDER_LIGHT,
         lineWidth: 0.2,
         textColor: STONE_DARK,
@@ -507,30 +464,20 @@ export function buildSalesBookPdf(
         fillColor: AMBER_DARK,
         textColor: [255, 255, 255],
         fontStyle: "bold",
-        fontSize: 7.3,
+        fontSize: 7.6,
       },
       alternateRowStyles: { fillColor: TINT_ROW },
       columnStyles: {
-        0: { cellWidth: 18, fontStyle: "bold" },
-        1: { cellWidth: 26 },
-        2: { cellWidth: 18 },
-        3: { cellWidth: 19 },
+        0: { cellWidth: 20, fontStyle: "bold" },
+        1: { cellWidth: 30 },
+        2: { cellWidth: 20 },
+        3: { cellWidth: 20 },
         4: { cellWidth: "auto" },
-        5: { cellWidth: 23, halign: "right" },
-        6: { cellWidth: 22 },
-        7: { cellWidth: 18 },
+        5: { cellWidth: 25, halign: "right" },
+        6: { cellWidth: 19 },
       },
       head: [
-        [
-          "Job No",
-          "Customer",
-          "Created",
-          "Completed",
-          "Description",
-          "Final Value",
-          "Invoice No",
-          "Payment",
-        ],
+        ["Job No", "Customer", "Created", "Completed", "Description", "Final Value", "Payment"],
       ],
       body: [
         ...snapshot.ordersCompleted.map((r) => [
@@ -540,12 +487,11 @@ export function buildSalesBookPdf(
           formatDate(r.completedDate),
           r.description,
           `Rs. ${formatINR(r.orderValue)}`,
-          r.invoiceNo || "Pending",
           r.paymentStatus,
         ]),
         [
           {
-            content: `Total Completed (${snapshot.ordersCompleted.length} orders)`,
+            content: `Total Completed (${snapshot.ordersCompleted.length} order${snapshot.ordersCompleted.length === 1 ? "" : "s"})`,
             colSpan: 5,
             styles: { fontStyle: "bold", halign: "right", fillColor: TINT_AMBER },
           },
@@ -555,141 +501,11 @@ export function buildSalesBookPdf(
           },
           {
             content: "",
-            colSpan: 2,
             styles: { fillColor: TINT_AMBER },
           },
         ],
       ],
     });
-  }
-
-  // =========================================================================
-  // SECTION 5: INVOICE REGISTER
-  // =========================================================================
-  pdf.addPage();
-  y = drawSectionHeader(
-    pdf,
-    "Section 5",
-    "Invoice Register",
-    `Consolidated summary of GST tax invoices compiled for orders completed in ${snapshot.monthLabel}`,
-  );
-
-  if (snapshot.compiledInvoices.length === 0) {
-    drawEmptyNotice(
-      pdf,
-      y,
-      `No GST invoices were compiled for completed orders in ${snapshot.monthLabel}.`,
-    );
-  } else {
-    autoTable(pdf, {
-      startY: y,
-      margin: { left: M, right: M, bottom: 20 },
-      theme: "grid",
-      styles: {
-        fontSize: 8,
-        cellPadding: 2.2,
-        lineColor: BORDER_LIGHT,
-        lineWidth: 0.2,
-        textColor: STONE_DARK,
-        overflow: "linebreak",
-      },
-      headStyles: {
-        fillColor: STONE_DARK,
-        textColor: [255, 255, 255],
-        fontStyle: "bold",
-        fontSize: 8,
-      },
-      alternateRowStyles: { fillColor: TINT_ROW },
-      columnStyles: {
-        0: { cellWidth: 24, fontStyle: "bold" },
-        1: { cellWidth: "auto" },
-        2: { cellWidth: 38 },
-        3: { cellWidth: 24 },
-        4: { cellWidth: 28, halign: "right" },
-        5: { cellWidth: 24, halign: "center" },
-      },
-      head: [
-        [
-          "Invoice No",
-          "Customer Name",
-          "Related Job / Order ID(s)",
-          "Invoice Date",
-          "Invoice Value",
-          "Payment Status",
-        ],
-      ],
-      body: [
-        ...snapshot.compiledInvoices.map((row) => [
-          row.invoice.invoiceNo,
-          row.customerName,
-          row.relatedJobNos.join(", ") || "—",
-          formatDate(row.invoiceDate),
-          `Rs. ${formatINR(row.invoiceValue)}`,
-          row.paymentStatus,
-        ]),
-        [
-          {
-            content: `Total (${snapshot.compiledInvoices.length} invoice${snapshot.compiledInvoices.length === 1 ? "" : "s"})`,
-            colSpan: 4,
-            styles: { fontStyle: "bold", halign: "right", fillColor: TINT_AMBER },
-          },
-          {
-            content: `Rs. ${formatINR(snapshot.summary.totalInvoicedAmount)}`,
-            styles: { fontStyle: "bold", halign: "right", fillColor: TINT_AMBER },
-          },
-          {
-            content: "",
-            styles: { fillColor: TINT_AMBER },
-          },
-        ],
-      ],
-    });
-  }
-
-  // =========================================================================
-  // SECTION 6: INDIVIDUAL CUSTOMER INVOICES (EXISTING TAX INVOICE LAYOUT)
-  // =========================================================================
-  if (snapshot.compiledInvoices.length > 0) {
-    // Section 6 Divider Page
-    pdf.addPage();
-    y = drawSectionHeader(
-      pdf,
-      "Section 6",
-      "Individual Customer Tax Invoices",
-      `${snapshot.compiledInvoices.length} complete GST tax invoice document(s) appended on the following pages`,
-    );
-
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(9.5);
-    pdf.setTextColor(...STONE_MUTED);
-    pdf.text(
-      `Each invoice below corresponds to completed orders in ${snapshot.monthLabel} and is rendered in the shop's standard GST Tax Invoice format.`,
-      M,
-      y + 2,
-    );
-    y += 10;
-
-    autoTable(pdf, {
-      startY: y,
-      margin: { left: M, right: M, bottom: 20 },
-      theme: "striped",
-      styles: { fontSize: 8.5, cellPadding: 2.2, textColor: STONE_DARK },
-      headStyles: { fillColor: AMBER_DARK, textColor: [255, 255, 255], fontStyle: "bold" },
-      head: [["#", "Invoice No", "Customer", "Jobs Covered", "Grand Total"]],
-      body: snapshot.compiledInvoices.map((row, idx) => [
-        String(idx + 1),
-        row.invoice.invoiceNo,
-        row.customerName,
-        row.relatedJobNos.join(", ") || "—",
-        `Rs. ${formatINR(row.invoiceValue)}`,
-      ]),
-    });
-
-    // Append every individual Tax Invoice on its own page using exact existing design
-    for (const row of snapshot.compiledInvoices) {
-      pdf.addPage();
-      renderInvoiceToPdf(pdf, row.invoice, shop, row.customer);
-    }
   }
 
   // =========================================================================

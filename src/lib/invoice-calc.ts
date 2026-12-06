@@ -182,11 +182,11 @@ export function todayISO(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-/** Normalizes YYYY-MM-DD or full ISO timestamp string to YYYY-MM-DD, returning "" if invalid. */
+/** Normalizes YYYY-MM-DD, YYYY/MM/DD, or ISO timestamp string to YYYY-MM-DD, returning "" if invalid. */
 export function normalizeISODate(raw?: string | null): string {
   if (!raw || typeof raw !== "string") return "";
   const trimmed = raw.trim();
-  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const match = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (!match) return "";
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -194,7 +194,7 @@ export function normalizeISODate(raw?: string | null): string {
   if (month < 1 || month > 12 || day < 1 || day > 31) return "";
   const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (day > maxDay) return "";
-  return `${match[1]}-${match[2]}-${match[3]}`;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 /** Canonical job order creation date (YYYY-MM-DD). */
@@ -211,6 +211,18 @@ export function getJobCompletedDate(job: Pick<Job, "dateCompleted">): string {
   return normalizeISODate(job.dateCompleted);
 }
 
+/** Pure timezone-safe calendar month arithmetic (1-based month: 1..12). */
+export function shiftYearMonth(
+  year: number,
+  month: number,
+  deltaMonths: number,
+): { year: number; month: number } {
+  const totalMonths = Math.trunc(year) * 12 + (Math.trunc(month) - 1) + Math.trunc(deltaMonths);
+  const nextYear = Math.floor(totalMonths / 12);
+  const nextMonth = (((totalMonths % 12) + 12) % 12) + 1;
+  return { year: nextYear, month: nextMonth };
+}
+
 /** Returns exact inclusive start/end ISO date strings for a calendar month (1-12), handling leap years accurately. */
 export function getMonthDateBounds(year: number, month: number): { start: string; end: string } {
   const m = Math.max(1, Math.min(12, Math.trunc(month)));
@@ -224,7 +236,21 @@ export function getMonthDateBounds(year: number, month: number): { start: string
   };
 }
 
-/** True if normalized ISO date falls strictly within the given calendar year and 1-based month (1-12). */
+/** Returns inclusive start and exclusive next-month start ISO dates: [start, endExclusive). */
+export function getMonthHalfOpenBounds(
+  year: number,
+  month: number,
+): { start: string; endExclusive: string } {
+  const m = Math.max(1, Math.min(12, Math.trunc(month)));
+  const y = Math.trunc(year);
+  const next = shiftYearMonth(y, m, 1);
+  return {
+    start: `${y}-${String(m).padStart(2, "0")}-01`,
+    endExclusive: `${next.year}-${String(next.month).padStart(2, "0")}-01`,
+  };
+}
+
+/** True if normalized ISO date falls strictly within [start, nextMonthStart) for calendar year and 1-based month (1-12). */
 export function isDateInMonth(
   rawDate: string | null | undefined,
   year: number,
@@ -232,16 +258,16 @@ export function isDateInMonth(
 ): boolean {
   const d = normalizeISODate(rawDate);
   if (!d) return false;
-  const { start, end } = getMonthDateBounds(year, month);
-  return d >= start && d <= end;
+  const { start, endExclusive } = getMonthHalfOpenBounds(year, month);
+  return d >= start && d < endExclusive;
 }
 
-/** True if normalized ISO date falls strictly within the given calendar year. */
+/** True if normalized ISO date falls strictly within [YYYY-01-01, (YYYY+1)-01-01). */
 export function isDateInYear(rawDate: string | null | undefined, year: number): boolean {
   const d = normalizeISODate(rawDate);
   if (!d) return false;
   const y = Math.trunc(year);
-  return d >= `${y}-01-01` && d <= `${y}-12-31`;
+  return d >= `${y}-01-01` && d < `${y + 1}-01-01`;
 }
 
 /** Formats e.g. (2026, 11) → "November 2026". */

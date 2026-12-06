@@ -31,9 +31,20 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { expensesApi, paymentsApi } from "@/lib/db";
-import { formatDate, formatINR, todayISO } from "@/lib/invoice-calc";
+import {
+  formatDate,
+  formatINR,
+  formatMonthYearLabel,
+  getAvailableYears,
+  getCurrentBusinessYearMonth,
+  isDateInMonth,
+  MONTH_NAMES,
+  normalizeISODate,
+  round2,
+  shiftYearMonth,
+} from "@/lib/invoice-calc";
 import { pageMeta } from "@/lib/page-meta";
-import type { Expense } from "@/lib/types";
+import { EXPENSE_CATEGORIES, type Expense } from "@/lib/types";
 
 export const Route = createFileRoute("/expenses")({
   head: () =>
@@ -44,35 +55,17 @@ export const Route = createFileRoute("/expenses")({
   component: ExpensesPage,
 });
 
-function getMonthString(d: Date = new Date()): string {
-  return d.toISOString().slice(0, 7); // "YYYY-MM"
-}
-
-function formatMonthLabel(monthStr: string): string {
-  try {
-    const [year, month] = monthStr.split("-").map(Number);
-    const date = new Date(year, month - 1, 1);
-    return date.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-  } catch {
-    return monthStr;
-  }
-}
-
-function getPrevMonthString(monthStr: string): string {
-  const [year, month] = monthStr.split("-").map(Number);
-  const d = new Date(year, month - 2, 1);
-  return d.toISOString().slice(0, 7);
-}
-
-function getNextMonthString(monthStr: string): string {
-  const [year, month] = monthStr.split("-").map(Number);
-  const d = new Date(year, month, 1);
-  return d.toISOString().slice(0, 7);
+function getExpenseRecordDate(expense: Pick<Expense, "date" | "createdAt">): string {
+  return normalizeISODate(expense.date) || normalizeISODate(expense.createdAt);
 }
 
 function ExpensesPage() {
   const qc = useQueryClient();
-  const [selectedMonth, setSelectedMonth] = useState<string>(getMonthString());
+  const currentYM = getCurrentBusinessYearMonth();
+
+  // Pure integer year/month state (1-based month: 1..12) — never uses local Date.toISOString()
+  const [selectedYear, setSelectedYear] = useState<number>(currentYM.year);
+  const [selectedMonth, setSelectedMonth] = useState<number>(currentYM.month);
   const [categoryFilter, setCategoryFilter] = useState<string>("All");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
@@ -90,76 +83,118 @@ function ExpensesPage() {
   const expenses = useMemo(() => rawExpenses ?? [], [rawExpenses]);
   const payments = useMemo(() => rawPayments ?? [], [rawPayments]);
 
-  const prevMonth = getPrevMonthString(selectedMonth);
+  const availableYears = useMemo(() => {
+    const allDates = [
+      ...expenses.map((e) => getExpenseRecordDate(e)),
+      ...payments.map((p) => normalizeISODate(p.date)),
+    ];
+    return getAvailableYears(allDates);
+  }, [expenses, payments]);
 
-  // 1. Current Month Financials (P&L)
+  const prevYM = shiftYearMonth(selectedYear, selectedMonth, -1);
+  const nextYM = shiftYearMonth(selectedYear, selectedMonth, 1);
+  const selectedMonthLabel = formatMonthYearLabel(selectedYear, selectedMonth);
+  const prevMonthLabel = formatMonthYearLabel(prevYM.year, prevYM.month);
+
+  // 1. Selected Month Financials (strictly using [monthStart, nextMonthStart) half-open bounds)
   const monthExpenses = useMemo(() => {
-    return expenses.filter((e) => (e.date || "").startsWith(selectedMonth));
-  }, [expenses, selectedMonth]);
+    return expenses
+      .filter((e) => isDateInMonth(getExpenseRecordDate(e), selectedYear, selectedMonth))
+      .sort((a, b) => getExpenseRecordDate(b).localeCompare(getExpenseRecordDate(a)));
+  }, [expenses, selectedYear, selectedMonth]);
 
   const totalExpenses = useMemo(() => {
-    return monthExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    return round2(monthExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0));
   }, [monthExpenses]);
 
-  // Income for this month = payments collected in this month
+  // Income for this month = payments collected in this calendar month
   const monthPayments = useMemo(() => {
-    return payments.filter((p) => (p.date || "").startsWith(selectedMonth));
-  }, [payments, selectedMonth]);
+    return payments.filter((p) => isDateInMonth(p.date, selectedYear, selectedMonth));
+  }, [payments, selectedYear, selectedMonth]);
 
   const totalIncome = useMemo(() => {
-    return monthPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    return round2(monthPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
   }, [monthPayments]);
 
-  const netProfit = totalIncome - totalExpenses;
+  const netProfit = round2(totalIncome - totalExpenses);
   const isProfit = netProfit >= 0;
 
-  // 2. Previous Month Comparison
+  // 2. Previous Month Comparison (exact prior calendar month via integer arithmetic)
   const prevMonthExpenses = useMemo(() => {
-    return expenses
-      .filter((e) => (e.date || "").startsWith(prevMonth))
-      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-  }, [expenses, prevMonth]);
+    return round2(
+      expenses
+        .filter((e) => isDateInMonth(getExpenseRecordDate(e), prevYM.year, prevYM.month))
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0),
+    );
+  }, [expenses, prevYM.year, prevYM.month]);
 
   const prevMonthIncome = useMemo(() => {
-    return payments
-      .filter((p) => (p.date || "").startsWith(prevMonth))
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  }, [payments, prevMonth]);
+    return round2(
+      payments
+        .filter((p) => isDateInMonth(p.date, prevYM.year, prevYM.month))
+        .reduce((s, p) => s + (Number(p.amount) || 0), 0),
+    );
+  }, [payments, prevYM.year, prevYM.month]);
 
-  const prevNetProfit = prevMonthIncome - prevMonthExpenses;
-  const profitDelta = netProfit - prevNetProfit;
+  const prevNetProfit = round2(prevMonthIncome - prevMonthExpenses);
+  const profitDelta = round2(netProfit - prevNetProfit);
 
-  // Category breakdown for this month
+  // Category breakdown calculated strictly from monthExpenses
   const categoryTotals = useMemo(() => {
     const map = new Map<string, number>();
     monthExpenses.forEach((e) => {
-      const cat = e.category || "Other";
-      map.set(cat, (map.get(cat) || 0) + (Number(e.amount) || 0));
+      const cat = (e.category || "Other").trim() || "Other";
+      map.set(cat, round2((map.get(cat) || 0) + (Number(e.amount) || 0)));
     });
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [monthExpenses]);
 
-  // Filtered expenses list
+  // Dynamic category filter pills (standard categories + any custom categories present in month)
+  const categoryFilterOptions = useMemo(() => {
+    const seen = new Set<string>(["All", ...EXPENSE_CATEGORIES]);
+    monthExpenses.forEach((e) => {
+      const cat = (e.category || "Other").trim();
+      if (cat) seen.add(cat);
+    });
+    return Array.from(seen);
+  }, [monthExpenses]);
+
+  // Filtered expenses list (strictly derived from monthExpenses)
   const filteredExpenses = useMemo(() => {
-    return expenses
-      .filter((e) => {
-        if (selectedMonth && !(e.date || "").startsWith(selectedMonth)) return false;
-        if (categoryFilter !== "All" && e.category !== categoryFilter) return false;
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
-          const cat = (e.category || "").toLowerCase();
-          const note = (e.notes || "").toLowerCase();
-          if (!cat.includes(q) && !note.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  }, [expenses, selectedMonth, categoryFilter, searchQuery]);
+    return monthExpenses.filter((e) => {
+      const cat = (e.category || "Other").trim();
+      if (categoryFilter !== "All" && cat !== categoryFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const note = (e.notes || "").toLowerCase();
+        if (!cat.toLowerCase().includes(q) && !note.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [monthExpenses, categoryFilter, searchQuery]);
+
+  const filteredExpensesTotal = useMemo(() => {
+    return round2(filteredExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+  }, [filteredExpenses]);
 
   // Handlers
   const handleCreate = async (data: ExpenseInput) => {
     await createExpense.mutateAsync(data);
     await qc.invalidateQueries({ queryKey: ["expenses"] });
+
+    // Switch to the recorded expense's month if different so it is immediately visible
+    const savedDate = normalizeISODate(data.date);
+    if (savedDate) {
+      const [yStr, mStr] = savedDate.split("-");
+      const y = Number(yStr);
+      const m = Number(mStr);
+      if (y && m && (y !== selectedYear || m !== selectedMonth)) {
+        setSelectedYear(y);
+        setSelectedMonth(m);
+        setCategoryFilter("All");
+        setSearchQuery("");
+      }
+    }
     toast.success("Expense recorded successfully");
   };
 
@@ -201,7 +236,7 @@ function ExpensesPage() {
       }
     >
       <div className="space-y-6">
-        {/* Monthly P&L Card (Feature 2) */}
+        {/* Monthly P&L Card */}
         <div className="rounded-xl border bg-card p-4 sm:p-5 shadow-xs space-y-4">
           {/* Month Selector Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3.5">
@@ -211,7 +246,7 @@ function ExpensesPage() {
                   <TrendingUp className="h-4 w-4" />
                 </span>
                 <h3 className="font-display font-bold text-base text-foreground">
-                  Monthly Profit & Loss Report
+                  Monthly Profit &amp; Loss Report
                 </h3>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
@@ -220,28 +255,56 @@ function ExpensesPage() {
               </p>
             </div>
 
-            {/* Month Navigation Controls */}
-            <div className="flex items-center gap-1.5">
+            {/* Timezone-Safe Month & Year Navigation Controls */}
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 variant="outline"
                 size="sm"
                 className="h-8 px-2"
-                onClick={() => setSelectedMonth(prevMonth)}
-                title="Previous Month"
+                onClick={() => {
+                  setSelectedYear(prevYM.year);
+                  setSelectedMonth(prevYM.month);
+                }}
+                title={`Previous Month (${prevMonthLabel})`}
               >
                 <ChevronLeft className="h-4 w-4" />
               </Button>
 
-              <span className="text-sm font-bold font-display px-2 text-foreground min-w-[130px] text-center">
-                {formatMonthLabel(selectedMonth)}
-              </span>
+              <select
+                aria-label="Select expense month"
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:text-sm font-semibold text-foreground"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              >
+                {MONTH_NAMES.map((name, idx) => (
+                  <option key={name} value={idx + 1}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Select expense year"
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:text-sm font-mono font-semibold text-foreground"
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+              >
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
 
               <Button
                 variant="outline"
                 size="sm"
                 className="h-8 px-2"
-                onClick={() => setSelectedMonth(getNextMonthString(selectedMonth))}
-                title="Next Month"
+                onClick={() => {
+                  setSelectedYear(nextYM.year);
+                  setSelectedMonth(nextYM.month);
+                }}
+                title={`Next Month (${formatMonthYearLabel(nextYM.year, nextYM.month)})`}
               >
                 <ChevronRight className="h-4 w-4" />
               </Button>
@@ -250,7 +313,11 @@ function ExpensesPage() {
                 variant="ghost"
                 size="sm"
                 className="h-8 text-xs text-muted-foreground ml-1"
-                onClick={() => setSelectedMonth(getMonthString())}
+                onClick={() => {
+                  const nowYM = getCurrentBusinessYearMonth();
+                  setSelectedYear(nowYM.year);
+                  setSelectedMonth(nowYM.month);
+                }}
               >
                 Current Month
               </Button>
@@ -273,7 +340,7 @@ function ExpensesPage() {
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">
-                From {monthPayments.length} payment receipts in {formatMonthLabel(selectedMonth)}
+                From {monthPayments.length} payment receipts in {selectedMonthLabel}
               </p>
             </div>
 
@@ -291,7 +358,8 @@ function ExpensesPage() {
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">
-                From {monthExpenses.length} expense vouchers in {formatMonthLabel(selectedMonth)}
+                From {monthExpenses.length} expense voucher{monthExpenses.length === 1 ? "" : "s"}{" "}
+                in {selectedMonthLabel}
               </p>
             </div>
 
@@ -342,7 +410,7 @@ function ExpensesPage() {
                     <ArrowDownRight className="h-3 w-3" /> -₹{formatINR(Math.abs(profitDelta))}
                   </span>
                 )}
-                <span>vs {formatMonthLabel(prevMonth)}</span>
+                <span>vs {prevMonthLabel}</span>
               </div>
             </div>
           </div>
@@ -351,7 +419,7 @@ function ExpensesPage() {
           {categoryTotals.length > 0 && (
             <div className="pt-2 border-t space-y-2">
               <span className="text-xs font-bold text-foreground uppercase tracking-wide block">
-                Expense Breakdown by Category ({formatMonthLabel(selectedMonth)})
+                Expense Breakdown by Category ({selectedMonthLabel})
               </span>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 {categoryTotals.map(([cat, amt]) => {
@@ -376,13 +444,21 @@ function ExpensesPage() {
         {/* Expenses List & Filter Area */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display font-bold text-base text-foreground">
-              Expense Transactions ({filteredExpenses.length})
-            </h2>
+            <div>
+              <h2 className="font-display font-bold text-base text-foreground">
+                Expense Transactions ({filteredExpenses.length})
+              </h2>
+              {(categoryFilter !== "All" || searchQuery.trim()) && (
+                <p className="text-xs text-muted-foreground font-mono">
+                  Filtered subtotal: ₹{formatINR(filteredExpensesTotal)} of ₹
+                  {formatINR(totalExpenses)}
+                </p>
+              )}
+            </div>
 
             {/* Category Filter Pills */}
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              {["All", "Material", "Wages", "Rent", "Transport", "Other"].map((cat) => (
+              {categoryFilterOptions.map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -423,10 +499,12 @@ function ExpensesPage() {
             <div className="py-12 text-muted-foreground text-center rounded-xl border border-dashed bg-muted/10 space-y-2">
               <Receipt className="h-8 w-8 mx-auto text-muted-foreground/60" />
               <p className="font-semibold text-foreground text-sm">
-                No expenses recorded for this month
+                No expenses recorded for {selectedMonthLabel}
+                {categoryFilter !== "All" ? ` in "${categoryFilter}"` : ""}
               </p>
               <p className="text-xs">
-                Click "Record Expense" to add material purchases, wages, rent, or transport.
+                Click &ldquo;Record Expense&rdquo; to add material purchases, wages, rent, or
+                transport.
               </p>
             </div>
           ) : (
@@ -440,7 +518,7 @@ function ExpensesPage() {
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-sm text-foreground">{exp.category}</span>
                       <span className="rounded bg-muted px-2 py-0.5 text-[11px] font-mono font-medium text-muted-foreground">
-                        {formatDate(exp.date)}
+                        {formatDate(getExpenseRecordDate(exp))}
                       </span>
                     </div>
                     {exp.notes && (
@@ -486,8 +564,10 @@ function ExpensesPage() {
       {editingExpense && (
         <ExpenseDialog
           open={Boolean(editingExpense)}
+          onOpenChange={(open) => {
+            if (!open) setEditingExpense(null);
+          }}
           initial={editingExpense}
-          trigger={<span className="hidden" />}
           onSave={handleUpdate}
         />
       )}

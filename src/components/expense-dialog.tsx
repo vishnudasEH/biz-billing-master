@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { todayISO } from "@/lib/invoice-calc";
+import { normalizeISODate, todayISO } from "@/lib/invoice-calc";
 import { EXPENSE_CATEGORIES, type Expense } from "@/lib/types";
 
 export type ExpenseInput = Omit<Expense, "id">;
@@ -19,24 +19,44 @@ export type ExpenseInput = Omit<Expense, "id">;
 export function ExpenseDialog({
   trigger,
   initial,
+  open: controlledOpen,
+  onOpenChange: setControlledOpen,
+  defaultDate,
   onSave,
 }: {
-  trigger: ReactNode;
+  trigger?: ReactNode;
   initial?: Expense;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  defaultDate?: string;
   onSave: (data: ExpenseInput) => Promise<unknown>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = setControlledOpen ?? setInternalOpen;
   const [busy, setBusy] = useState(false);
 
-  const blank = (): ExpenseInput => ({
-    date: initial?.date || todayISO(),
+  const buildInitialForm = (): ExpenseInput => ({
+    date: normalizeISODate(initial?.date) || normalizeISODate(defaultDate) || todayISO(),
     category: initial?.category || "Material",
     amount: initial?.amount || 0,
     notes: initial?.notes || "",
     createdAt: initial?.createdAt || new Date().toISOString(),
   });
 
-  const [form, setForm] = useState<ExpenseInput>(blank);
+  const [form, setForm] = useState<ExpenseInput>(buildInitialForm);
+
+  useEffect(() => {
+    if (open) {
+      setForm({
+        date: normalizeISODate(initial?.date) || normalizeISODate(defaultDate) || todayISO(),
+        category: initial?.category || "Material",
+        amount: initial?.amount || 0,
+        notes: initial?.notes || "",
+        createdAt: initial?.createdAt || new Date().toISOString(),
+      });
+    }
+  }, [open, initial, defaultDate]);
 
   const handleSave = async () => {
     if (!form.category.trim()) {
@@ -47,19 +67,23 @@ export function ExpenseDialog({
       toast.error("Please enter a valid amount greater than 0");
       return;
     }
-    if (!form.date) {
-      toast.error("Date is required");
+    const normalizedDate = normalizeISODate(form.date);
+    if (!normalizedDate) {
+      toast.error("Please select a valid date");
       return;
     }
 
     setBusy(true);
     try {
-      await onSave({
-        ...form,
+      const trimmedNotes = form.notes?.trim() ?? "";
+      const payload: ExpenseInput = {
+        date: normalizedDate,
         amount: Number(form.amount),
         category: form.category.trim(),
-        notes: form.notes?.trim() || undefined,
-      });
+        createdAt: form.createdAt,
+        ...(trimmedNotes || initial ? { notes: trimmedNotes } : {}),
+      };
+      await onSave(payload);
       setOpen(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to save expense");
@@ -71,12 +95,14 @@ export function ExpenseDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (o) setForm(blank());
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) {
+          setForm(buildInitialForm());
+        }
       }}
     >
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{initial ? "Edit Expense" : "Record Expense"}</DialogTitle>
