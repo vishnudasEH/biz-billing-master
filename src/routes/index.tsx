@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { JobFormDialog } from "@/components/job-form-dialog";
 import { CollectBalanceDialog } from "@/components/collect-balance-dialog";
 import { MonthlyInvoiceDialog } from "@/components/monthly-invoice-dialog";
+import { OrderTotalValueCard } from "@/components/order-total-value-card";
 import {
   customersApi,
   invoicesApi,
@@ -157,7 +158,20 @@ function Dashboard() {
           >
             <Link to="/jobs">All Orders →</Link>
           </Button>
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="bg-white/10 text-white border-white/20 hover:bg-white/20"
+          >
+            <Link to="/sales-book">Sales Book</Link>
+          </Button>
         </div>
+      </div>
+
+      {/* Overall Order Value Summary (All-Time / Monthly / Annual) */}
+      <div className="mb-4">
+        <OrderTotalValueCard jobs={jobs} defaultPeriod="monthly" />
       </div>
 
       {/* Primary KPI Grid (Section 3.5) */}

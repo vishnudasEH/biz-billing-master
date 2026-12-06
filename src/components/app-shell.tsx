@@ -1,6 +1,7 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 import {
+  BookOpen,
   LayoutDashboard,
   Users,
   Hammer,
@@ -18,6 +19,7 @@ import { cn } from "@/lib/utils";
 const NAV = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/jobs", label: "Jobs", icon: Hammer },
+  { to: "/sales-book", label: "Sales Book", icon: BookOpen },
   { to: "/invoices", label: "Invoices", icon: FileText },
   { to: "/payments", label: "Payments", icon: Wallet },
   { to: "/expenses", label: "Expenses", icon: Receipt },
@@ -102,18 +104,18 @@ export function AppShell({
       </div>
 
       {/* Mobile bottom nav */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-7 border-t border-sidebar-border bg-sidebar text-sidebar-foreground md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-30 flex items-center overflow-x-auto border-t border-sidebar-border bg-sidebar text-sidebar-foreground scrollbar-none md:hidden">
         {NAV.map(({ to, label, icon: Icon }) => (
           <Link
             key={to}
             to={to}
             className={cn(
-              "flex flex-col items-center gap-1 py-2 text-[11px] font-medium",
+              "flex min-w-[66px] flex-1 flex-col items-center gap-1 px-1.5 py-2 text-[10px] font-medium whitespace-nowrap",
               isActive(to) ? "text-sidebar-primary" : "text-sidebar-foreground/70",
             )}
           >
-            <Icon className="h-5 w-5" />
-            {label}
+            <Icon className="h-4 w-4 shrink-0" />
+            <span>{label}</span>
           </Link>
         ))}
       </nav>

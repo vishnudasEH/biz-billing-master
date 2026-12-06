@@ -1,5 +1,6 @@
 import type { Customer, Invoice, Job, Payment } from "./types";
-import { formatDate, todayISO } from "./invoice-calc";
+import { jobAdvance, jobBalance } from "./db";
+import { getJobCompletedDate, getJobCreatedDate, round2, todayISO } from "./invoice-calc";
 
 /**
  * Escapes a single CSV field properly according to RFC 4180.
@@ -62,16 +63,32 @@ export function exportCustomersCsv(customers: Customer[]) {
   downloadCsv(csvContent, `BalajiWoodKraft_Customers_${todayISO()}.csv`);
 }
 
-// 2. Export Jobs CSV
-export function exportJobsCsv(jobs: Job[], customers: Customer[]) {
+function resolveJobPaymentStatus(total: number, paid: number): string {
+  if (total <= 0) return "No Charge";
+  if (paid >= total - 0.01) return "Paid";
+  if (paid > 0) return "Partial";
+  return "Unpaid";
+}
+
+// 2. Export Jobs CSV (supports full backup and filtered monthly exports)
+export function exportJobsCsv(
+  jobs: Job[],
+  customers: Customer[],
+  options?: {
+    payments?: Payment[];
+    filenameSuffix?: string;
+  },
+) {
   const custMap = new Map(customers.map((c) => [c.id, c.name]));
+  const payments = options?.payments;
 
   const headers = [
     "ID",
     "Job Order No",
-    "Date",
+    "Order Date",
+    "Completion Date",
     "Customer ID",
-    "Customer Name (Resolved)",
+    "Customer Name",
     "Mobile",
     "Design File ID",
     "Wood Types",
@@ -80,6 +97,7 @@ export function exportJobsCsv(jobs: Job[], customers: Customer[]) {
     "Total Items Count",
     "Work Items Summary",
     "Total Amount (INR)",
+    ...(payments ? ["Amount Paid (INR)", "Balance Due (INR)", "Payment Status"] : []),
     "Notes",
     "Delivery Date",
     "Status",
@@ -90,14 +108,19 @@ export function exportJobsCsv(jobs: Job[], customers: Customer[]) {
   const rows = jobs.map((j) => {
     const itemsSummary = (j.items || [])
       .map(
-        (it) => `${it.description || "Work"}${it.size ? ` (${it.size})` : ""}: ₹${it.amount || 0}`,
+        (it) =>
+          `${it.description || "Work"}${it.size ? ` (${it.size})` : ""}: Rs.${it.amount || 0}`,
       )
       .join("; ");
+    const total = round2(Number(j.total) || 0);
+    const paid = payments ? round2(jobAdvance(j.id, payments)) : 0;
+    const balance = payments ? Math.max(0, round2(jobBalance(j, payments))) : 0;
 
     return [
       escapeCsv(j.id),
       escapeCsv(j.jobNo || ""),
-      escapeCsv(j.date || (j.dateCreated ? j.dateCreated.slice(0, 10) : "")),
+      escapeCsv(getJobCreatedDate(j)),
+      escapeCsv(getJobCompletedDate(j)),
       escapeCsv(j.customerId),
       escapeCsv(j.customerName || custMap.get(j.customerId) || "Customer"),
       escapeCsv(j.mobile || ""),
@@ -107,7 +130,10 @@ export function exportJobsCsv(jobs: Job[], customers: Customer[]) {
       escapeCsv(j.materialSuppliedBy || "Customer"),
       escapeCsv(j.items?.length || 1),
       escapeCsv(itemsSummary || j.description || ""),
-      escapeCsv(Number(j.total) || 0),
+      escapeCsv(total),
+      ...(payments
+        ? [escapeCsv(paid), escapeCsv(balance), escapeCsv(resolveJobPaymentStatus(total, paid))]
+        : []),
       escapeCsv(j.notes || ""),
       escapeCsv(j.deliveryDate || ""),
       escapeCsv(j.status || "Received"),
@@ -117,7 +143,8 @@ export function exportJobsCsv(jobs: Job[], customers: Customer[]) {
   });
 
   const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-  downloadCsv(csvContent, `BalajiWoodKraft_JobOrders_${todayISO()}.csv`);
+  const suffix = options?.filenameSuffix || todayISO();
+  downloadCsv(csvContent, `BalajiWoodKraft_JobOrders_${suffix}.csv`);
 }
 
 // 3. Export Invoices CSV

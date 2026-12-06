@@ -1,4 +1,4 @@
-import type { Invoice, LineItem, TaxType } from "./types";
+import type { Invoice, Job, LineItem, TaxType } from "./types";
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -131,4 +131,175 @@ export function formatDate(iso?: string | null): string {
   return `${d}-${m}-${y}`;
 }
 
-export const todayISO = () => new Date().toISOString().slice(0, 10);
+export const BUSINESS_TIMEZONE = "Asia/Kolkata";
+
+export const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+export const MONTH_SHORT_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/** Current calendar date in business timezone (Asia/Kolkata), formatted YYYY-MM-DD. */
+export function todayISO(now: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: BUSINESS_TIMEZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(now);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
+  return now.toISOString().slice(0, 10);
+}
+
+/** Normalizes YYYY-MM-DD or full ISO timestamp string to YYYY-MM-DD, returning "" if invalid. */
+export function normalizeISODate(raw?: string | null): string {
+  if (!raw || typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return "";
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (day > maxDay) return "";
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+/** Canonical job order creation date (YYYY-MM-DD). */
+export function getJobCreatedDate(job: Pick<Job, "date" | "dateCreated" | "createdAt">): string {
+  return (
+    normalizeISODate(job.date) ||
+    normalizeISODate(job.dateCreated) ||
+    normalizeISODate(job.createdAt)
+  );
+}
+
+/** Canonical job order completion date (YYYY-MM-DD). Strictly reads stored dateCompleted; never fabricates a date. */
+export function getJobCompletedDate(job: Pick<Job, "dateCompleted">): string {
+  return normalizeISODate(job.dateCompleted);
+}
+
+/** Returns exact inclusive start/end ISO date strings for a calendar month (1-12), handling leap years accurately. */
+export function getMonthDateBounds(year: number, month: number): { start: string; end: string } {
+  const m = Math.max(1, Math.min(12, Math.trunc(month)));
+  const y = Math.trunc(year);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const mm = String(m).padStart(2, "0");
+  const dd = String(lastDay).padStart(2, "0");
+  return {
+    start: `${y}-${mm}-01`,
+    end: `${y}-${mm}-${dd}`,
+  };
+}
+
+/** True if normalized ISO date falls strictly within the given calendar year and 1-based month (1-12). */
+export function isDateInMonth(
+  rawDate: string | null | undefined,
+  year: number,
+  month: number,
+): boolean {
+  const d = normalizeISODate(rawDate);
+  if (!d) return false;
+  const { start, end } = getMonthDateBounds(year, month);
+  return d >= start && d <= end;
+}
+
+/** True if normalized ISO date falls strictly within the given calendar year. */
+export function isDateInYear(rawDate: string | null | undefined, year: number): boolean {
+  const d = normalizeISODate(rawDate);
+  if (!d) return false;
+  const y = Math.trunc(year);
+  return d >= `${y}-01-01` && d <= `${y}-12-31`;
+}
+
+/** Formats e.g. (2026, 11) → "November 2026". */
+export function formatMonthYearLabel(year: number, month: number): string {
+  const name = MONTH_NAMES[Math.max(1, Math.min(12, Math.trunc(month))) - 1] ?? "";
+  return `${name} ${Math.trunc(year)}`;
+}
+
+/** Returns current { year, month (1-12) } in business timezone. */
+export function getCurrentBusinessYearMonth(now: Date = new Date()): {
+  year: number;
+  month: number;
+} {
+  const iso = todayISO(now);
+  const [y, m] = iso.split("-").map(Number);
+  return { year: y || now.getFullYear(), month: m || now.getMonth() + 1 };
+}
+
+/** Collects sorted unique years (descending) from ISO date strings, always including the current business year and previous year. */
+export function getAvailableYears(dates: (string | null | undefined)[]): number[] {
+  const currentYear = getCurrentBusinessYearMonth().year;
+  const years = new Set<number>([currentYear, currentYear - 1]);
+  for (const raw of dates) {
+    const d = normalizeISODate(raw);
+    if (d) {
+      const y = Number(d.slice(0, 4));
+      if (y >= 2000 && y <= 2100) years.add(y);
+    }
+  }
+  return Array.from(years).sort((a, b) => b - a);
+}
+
+export type TotalValuePeriod = "all" | "monthly" | "annual";
+
+export function computeOrderTotalForPeriod(
+  jobs: Job[],
+  period: TotalValuePeriod,
+  year: number,
+  month: number,
+) {
+  const matching = jobs.filter((job) => {
+    if (period === "all") return true;
+    const created = getJobCreatedDate(job);
+    if (period === "monthly") return isDateInMonth(created, year, month);
+    return isDateInYear(created, year);
+  });
+
+  const totalValue = round2(matching.reduce((sum, j) => sum + (Number(j.total) || 0), 0));
+  const completedCount = matching.filter(
+    (j) => j.status === "Completed" || j.status === "Delivered",
+  ).length;
+  const pendingCount = matching.length - completedCount;
+
+  return {
+    matching,
+    count: matching.length,
+    totalValue,
+    completedCount,
+    pendingCount,
+  };
+}

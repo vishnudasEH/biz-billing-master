@@ -3,8 +3,8 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   Calendar,
-  Check,
   ChevronRight,
+  Download,
   Edit,
   Eye,
   Phone,
@@ -22,6 +22,7 @@ import { JobFormDialog } from "@/components/job-form-dialog";
 import { CollectBalanceDialog } from "@/components/collect-balance-dialog";
 import { JobBillPreviewDialog } from "@/components/job-bill-preview-dialog";
 import { DeleteJobDialog } from "@/components/delete-job-dialog";
+import { OrderTotalValueCard } from "@/components/order-total-value-card";
 import {
   customersApi,
   jobAdvance,
@@ -30,7 +31,20 @@ import {
   paymentsApi,
   useShopProfile,
 } from "@/lib/db";
-import { formatDate, formatINR, todayISO } from "@/lib/invoice-calc";
+import { exportJobsCsv } from "@/lib/csv-export";
+import {
+  formatDate,
+  formatINR,
+  formatMonthYearLabel,
+  getAvailableYears,
+  getCurrentBusinessYearMonth,
+  getJobCompletedDate,
+  getJobCreatedDate,
+  isDateInMonth,
+  MONTH_NAMES,
+  round2,
+  todayISO,
+} from "@/lib/invoice-calc";
 import { printJobBill } from "@/lib/job-print";
 import { pageMeta } from "@/lib/page-meta";
 import type { Job, JobStatus } from "@/lib/types";
@@ -82,11 +96,14 @@ function JobsPage() {
   const updateJob = jobsApi.useUpdate();
 
   // Search & Filter State (Default filter is "Today")
+  const currentYM = getCurrentBusinessYearMonth();
   const [filterTab, setFilterTab] = useState<string>("Today");
+  const [periodMode, setPeriodMode] = useState<"all" | "month">("all");
+  const [selectedMonth, setSelectedMonth] = useState<number>(currentYM.month);
+  const [selectedYear, setSelectedYear] = useState<number>(currentYM.year);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // Modals state
   const [newJobOpen, setNewJobOpen] = useState(false);
@@ -96,11 +113,16 @@ function JobsPage() {
 
   const today = todayISO();
 
+  const availableYears = useMemo(
+    () => getAvailableYears(jobs.map((j) => getJobCreatedDate(j))),
+    [jobs],
+  );
+
   // Filter Logic
   const filteredJobs = useMemo(() => {
     return jobs
       .filter((j) => {
-        const jobDate = j.date || j.dateCreated || "";
+        const jobDate = getJobCreatedDate(j);
         const remBalance = jobBalance(j, payments);
 
         // Tab filters
@@ -120,12 +142,13 @@ function JobsPage() {
           if (j.status !== "Completed") return false;
         }
 
+        // Month/Year filter (uses order/job creation date)
+        if (filterTab !== "Today" && periodMode === "month") {
+          if (!isDateInMonth(jobDate, selectedYear, selectedMonth)) return false;
+        }
+
         // Customer filter
         if (selectedCustomerId && j.customerId !== selectedCustomerId) return false;
-
-        // Date Range
-        if (dateFrom && jobDate < dateFrom) return false;
-        if (dateTo && jobDate > dateTo) return false;
 
         // Search query: jobNo, customerName, mobile, designFileId, description
         if (searchQuery.trim()) {
@@ -135,7 +158,10 @@ function JobsPage() {
           const matchMobile = (j.mobile || "").toLowerCase().includes(q);
           const matchDesign = (j.designFileId || "").toLowerCase().includes(q);
           const matchDesc = (j.description || "").toLowerCase().includes(q);
-          if (!matchNo && !matchCust && !matchMobile && !matchDesign && !matchDesc) {
+          const matchItems = (j.items || []).some((it) =>
+            (it.description || "").toLowerCase().includes(q),
+          );
+          if (!matchNo && !matchCust && !matchMobile && !matchDesign && !matchDesc && !matchItems) {
             return false;
           }
         }
@@ -143,12 +169,71 @@ function JobsPage() {
         return true;
       })
       .sort((a, b) => {
-        const dateA = a.date || a.dateCreated || "";
-        const dateB = b.date || b.dateCreated || "";
+        const dateA = getJobCreatedDate(a);
+        const dateB = getJobCreatedDate(b);
         if (dateB !== dateA) return dateB.localeCompare(dateA);
         return (b.jobNo || "").localeCompare(a.jobNo || "");
       });
-  }, [jobs, payments, filterTab, selectedCustomerId, dateFrom, dateTo, searchQuery, today]);
+  }, [
+    jobs,
+    payments,
+    filterTab,
+    periodMode,
+    selectedYear,
+    selectedMonth,
+    selectedCustomerId,
+    searchQuery,
+    today,
+  ]);
+
+  // Dynamic Summary for Currently Displayed Orders
+  const displaySummary = useMemo(() => {
+    const totalOrders = filteredJobs.length;
+    const totalValue = round2(filteredJobs.reduce((s, j) => s + (Number(j.total) || 0), 0));
+    const completedOrders = filteredJobs.filter(
+      (j) => j.status === "Completed" || j.status === "Delivered",
+    ).length;
+    const pendingOrders = filteredJobs.filter(
+      (j) => j.status === "Received" || j.status === "In Progress",
+    ).length;
+    return { totalOrders, totalValue, completedOrders, pendingOrders };
+  }, [filteredJobs]);
+
+  const activePeriodLabel =
+    filterTab === "Today"
+      ? `Today (${formatDate(today)})`
+      : periodMode === "month"
+        ? formatMonthYearLabel(selectedYear, selectedMonth)
+        : "All Time";
+
+  // CSV Export of currently displayed orders
+  const handleExportFilteredCsv = () => {
+    if (filteredJobs.length === 0) {
+      toast.info("No orders in the current view to export.");
+      return;
+    }
+    setExportingCsv(true);
+    try {
+      const mm = String(selectedMonth).padStart(2, "0");
+      const suffix =
+        filterTab === "Today"
+          ? `Today_${today}`
+          : periodMode === "month"
+            ? `${selectedYear}-${mm}`
+            : `All_${today}`;
+      exportJobsCsv(filteredJobs, customers, {
+        payments,
+        filenameSuffix: suffix,
+      });
+      toast.success(
+        `Exported ${filteredJobs.length} order${filteredJobs.length === 1 ? "" : "s"} (${activePeriodLabel}) to CSV`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to export CSV");
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   // Quick Status Transition
   const advanceStatus = async (job: Job) => {
@@ -196,6 +281,11 @@ function JobsPage() {
         </Button>
       }
     >
+      {/* Overall Total Value Period Summary (All-Time / Monthly / Annual) */}
+      <div className="mb-4">
+        <OrderTotalValueCard jobs={jobs} defaultPeriod="all" />
+      </div>
+
       {/* Top Filter and Search Controls */}
       <div className="space-y-3 pb-4">
         {/* Search & Customer Dropdown */}
@@ -225,15 +315,14 @@ function JobsPage() {
               ))}
             </select>
 
-            {(selectedCustomerId || dateFrom || dateTo || searchQuery) && (
+            {(selectedCustomerId || periodMode === "month" || searchQuery) && (
               <Button
                 variant="ghost"
                 size="sm"
                 className="h-10 text-xs text-muted-foreground hover:text-foreground shrink-0"
                 onClick={() => {
                   setSelectedCustomerId("");
-                  setDateFrom("");
-                  setDateTo("");
+                  setPeriodMode("all");
                   setSearchQuery("");
                 }}
               >
@@ -244,7 +333,7 @@ function JobsPage() {
         </div>
 
         {/* Filter Pills / Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-0.5 text-xs scrollbar-none">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5 text-xs scrollbar-none">
           {[
             { id: "Today", label: "Today's Orders" },
             { id: "All", label: "All Orders" },
@@ -260,7 +349,12 @@ function JobsPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilterTab(tab.id)}
+                onClick={() => {
+                  setFilterTab(tab.id);
+                  if (tab.id === "Today") {
+                    setPeriodMode("all");
+                  }
+                }}
                 className={`whitespace-nowrap px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all select-none shrink-0 ${
                   active
                     ? "bg-amber-700 text-white border-amber-800 shadow-xs"
@@ -271,6 +365,123 @@ function JobsPage() {
               </button>
             );
           })}
+        </div>
+
+        {/* Month / Year Filter Bar & Filtered CSV Export */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border bg-card p-3 shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+              <Calendar className="h-3.5 w-3.5 text-amber-600" />
+              <span>Order Month:</span>
+            </div>
+
+            <select
+              aria-label="Order date scope"
+              className="h-9 rounded-md border border-input bg-background px-2.5 text-xs font-semibold text-foreground"
+              value={filterTab === "Today" ? "all" : periodMode}
+              onChange={(e) => {
+                const next = e.target.value as "all" | "month";
+                setPeriodMode(next);
+                if (next === "month" && filterTab === "Today") {
+                  setFilterTab("All");
+                }
+              }}
+            >
+              <option value="all">All Orders (All Time)</option>
+              <option value="month">Filter by Month</option>
+            </select>
+
+            {periodMode === "month" && filterTab !== "Today" && (
+              <>
+                <select
+                  aria-label="Select order month"
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground"
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                >
+                  {MONTH_NAMES.map((name, idx) => (
+                    <option key={name} value={idx + 1}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Select order year"
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs font-mono font-medium text-foreground"
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                >
+                  {availableYears.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
+            {filterTab === "Today" && (
+              <span className="text-[11px] text-muted-foreground">
+                Showing today&apos;s orders. Choose &ldquo;Filter by Month&rdquo; or &ldquo;All
+                Orders&rdquo; for monthly history.
+              </span>
+            )}
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exportingCsv || filteredJobs.length === 0}
+            onClick={handleExportFilteredCsv}
+            className="h-9 gap-1.5 text-xs font-semibold"
+          >
+            <Download className="h-3.5 w-3.5 text-emerald-600" />
+            <span>{exportingCsv ? "Exporting…" : `Export CSV (${filteredJobs.length})`}</span>
+          </Button>
+        </div>
+
+        {/* Dynamic Monthly / Filtered Orders Summary */}
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <div className="rounded-xl border bg-card p-3 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Total Orders
+            </p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tnum text-foreground">
+              {displaySummary.totalOrders}
+            </p>
+            <p className="text-[11px] text-muted-foreground truncate">{activePeriodLabel}</p>
+          </div>
+          <div className="rounded-xl border bg-card p-3 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Total Order Value
+            </p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tnum text-amber-700 dark:text-amber-400">
+              ₹{formatINR(displaySummary.totalValue)}
+            </p>
+            <p className="text-[11px] text-muted-foreground truncate">
+              Based on order creation date
+            </p>
+          </div>
+          <div className="rounded-xl border bg-card p-3 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Completed Orders
+            </p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tnum text-emerald-700 dark:text-emerald-400">
+              {displaySummary.completedOrders}
+            </p>
+            <p className="text-[11px] text-muted-foreground truncate">Completed &amp; Delivered</p>
+          </div>
+          <div className="rounded-xl border bg-card p-3 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Pending / In Progress
+            </p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tnum text-blue-700 dark:text-blue-400">
+              {displaySummary.pendingOrders}
+            </p>
+            <p className="text-[11px] text-muted-foreground truncate">Received &amp; In Progress</p>
+          </div>
         </div>
       </div>
 
@@ -294,7 +505,9 @@ function JobsPage() {
             <p className="text-xs text-muted-foreground max-w-sm mx-auto mt-1">
               {filterTab === "Today"
                 ? 'No orders created for today yet. Tap "New Job Order" to create a new slip.'
-                : "No job work orders match the current filters or search term."}
+                : periodMode === "month"
+                  ? `No job work orders were created in ${formatMonthYearLabel(selectedYear, selectedMonth)} matching the current filters.`
+                  : "No job work orders match the current filters or search term."}
             </p>
           </div>
           <Button
@@ -307,14 +520,13 @@ function JobsPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground px-1">
             <span>
               Showing <strong>{filteredJobs.length}</strong> job order
-              {filteredJobs.length === 1 ? "" : "s"}
+              {filteredJobs.length === 1 ? "" : "s"} ({activePeriodLabel})
             </span>
-            <span className="font-mono">
-              Total Value: ₹
-              {formatINR(filteredJobs.reduce((s, j) => s + (Number(j.total) || 0), 0))}
+            <span className="font-mono font-semibold text-foreground">
+              Displayed Total: ₹{formatINR(displaySummary.totalValue)}
             </span>
           </div>
 
@@ -325,6 +537,7 @@ function JobsPage() {
               const balance = jobBalance(job, payments);
               const cfg = STATUS_CONFIG[job.status] || STATUS_CONFIG.Received;
               const hasBalance = balance > 0;
+              const completedDate = getJobCompletedDate(job);
 
               return (
                 <div
@@ -334,13 +547,20 @@ function JobsPage() {
                   {/* Card Header: JobNo, Date, Status */}
                   <div>
                     <div className="flex items-center justify-between gap-2 border-b pb-2.5">
-                      <div className="flex items-baseline gap-2 min-w-0">
-                        <span className="font-display font-bold text-base text-foreground font-mono truncate">
-                          {job.jobNo || "JW-order"}
-                        </span>
-                        <span className="text-xs text-muted-foreground font-mono shrink-0">
-                          {formatDate(job.date || job.dateCreated)}
-                        </span>
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-display font-bold text-base text-foreground font-mono truncate">
+                            {job.jobNo || "JW-order"}
+                          </span>
+                          <span className="text-xs text-muted-foreground font-mono shrink-0">
+                            {formatDate(getJobCreatedDate(job))}
+                          </span>
+                        </div>
+                        {completedDate && (
+                          <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
+                            Completed: {formatDate(completedDate)}
+                          </span>
+                        )}
                       </div>
                       <span
                         className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold shrink-0 ${cfg.color}`}

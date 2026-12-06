@@ -114,6 +114,7 @@ export function JobFormDialog({
   const [items, setItems] = useState<JobItem[]>([emptyItem(1)]);
   const [notes, setNotes] = useState("");
   const [deliveryDate, setDeliveryDate] = useState("");
+  const [dateCompleted, setDateCompleted] = useState("");
   const [status, setStatus] = useState<JobStatus>("Received");
   const [advance, setAdvance] = useState<number>(0);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("Cash");
@@ -147,6 +148,7 @@ export function JobFormDialog({
         );
         setNotes(initial.notes || "");
         setDeliveryDate("");
+        setDateCompleted("");
         setStatus("Received");
         setAdvance(0);
         setPaymentMode("Cash");
@@ -174,6 +176,7 @@ export function JobFormDialog({
         );
         setNotes(initial.notes || "");
         setDeliveryDate(initial.deliveryDate || "");
+        setDateCompleted(initial.dateCompleted || "");
         setStatus(initial.status || "Received");
 
         const existingAdvance = jobAdvance(initial.id, payments);
@@ -197,6 +200,7 @@ export function JobFormDialog({
       setItems([emptyItem(1)]);
       setNotes("");
       setDeliveryDate("");
+      setDateCompleted("");
       setStatus("Received");
       setAdvance(0);
       setPaymentMode("Cash");
@@ -373,6 +377,9 @@ export function JobFormDialog({
         }
       }
 
+      const isDoneStatus = status === "Completed" || status === "Delivered";
+      const resolvedDateCompleted = isDoneStatus ? dateCompleted || null : null;
+
       const jobPayload: Omit<Job, "id"> = {
         jobNo: finalJobNo,
         date: date || todayISO(),
@@ -392,6 +399,7 @@ export function JobFormDialog({
         total,
         notes: notes.trim() || undefined,
         deliveryDate: deliveryDate || null,
+        dateCompleted: resolvedDateCompleted,
         status,
         invoiceId: initial?.invoiceId ?? null,
         createdAt: initial?.createdAt ?? new Date().toISOString(),
@@ -911,7 +919,18 @@ export function JobFormDialog({
                   id="job-status"
                   className="field-select h-10"
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as JobStatus)}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as JobStatus;
+                    setStatus(nextStatus);
+                    if (
+                      (nextStatus === "Completed" || nextStatus === "Delivered") &&
+                      !dateCompleted
+                    ) {
+                      setDateCompleted(todayISO());
+                    } else if (nextStatus === "Received" || nextStatus === "In Progress") {
+                      setDateCompleted("");
+                    }
+                  }}
                 >
                   <option value="Received">Received</option>
                   <option value="In Progress">In Progress</option>
@@ -920,6 +939,25 @@ export function JobFormDialog({
                 </select>
               </div>
             </div>
+
+            {(status === "Completed" || status === "Delivered") && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor="job-completed-date" className="text-xs font-semibold">
+                    Completion Date
+                  </Label>
+                  <Input
+                    id="job-completed-date"
+                    type="date"
+                    value={dateCompleted}
+                    onChange={(e) => setDateCompleted(e.target.value)}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Used to include this order in the Monthly Sales Book for the month completed.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           <DialogFooter className="mt-4 gap-2 sm:gap-0 border-t pt-3">

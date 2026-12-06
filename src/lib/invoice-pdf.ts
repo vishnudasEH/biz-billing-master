@@ -5,8 +5,16 @@ import { amountInWords, formatDate, formatINR, gstRateOf } from "./invoice-calc"
 
 const M = 12; // margin mm
 
-export function buildInvoicePdf(inv: Invoice, shop: ShopProfile, customer: Customer | null) {
-  const pdf = new jsPDF({ unit: "mm", format: "a4" });
+/**
+ * Renders a complete GST Tax Invoice onto the current page of an existing jsPDF instance.
+ * Shared by standalone invoice PDF downloads and the consolidated Monthly Sales Book PDF.
+ */
+export function renderInvoiceToPdf(
+  pdf: jsPDF,
+  inv: Invoice,
+  shop: ShopProfile,
+  customer: Customer | null,
+) {
   const W = pdf.internal.pageSize.getWidth();
   const CW = W - M * 2;
   let y = M;
@@ -19,6 +27,8 @@ export function buildInvoicePdf(inv: Invoice, shop: ShopProfile, customer: Custo
   ) => pdf.text(s || "", x, yy, o);
   const line = (x1: number, y1: number, x2: number, y2: number) => pdf.line(x1, y1, x2, y2);
 
+  pdf.setTextColor(0);
+  pdf.setDrawColor(0);
   pdf.setLineWidth(0.25);
 
   // Title
@@ -338,7 +348,11 @@ export function buildInvoicePdf(inv: Invoice, shop: ShopProfile, customer: Custo
   pdf.setTextColor(120);
   text("This is a Computer Generated Invoice", W / 2, footTop + footH + 5, { align: "center" });
   pdf.setTextColor(0);
+}
 
+export function buildInvoicePdf(inv: Invoice, shop: ShopProfile, customer: Customer | null) {
+  const pdf = new jsPDF({ unit: "mm", format: "a4" });
+  renderInvoiceToPdf(pdf, inv, shop, customer);
   return pdf;
 }
 
